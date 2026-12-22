@@ -1,0 +1,6 @@
+{"id": "t01", "type": "A", "instruction": "Mùa thu", "input": ""}
+{"id": "t02", "type": "A", "instruction": "Nỗi nhớ quê hương", "input": ""}
+{"id": "t03", "type": "B", "instruction": "Hãy viết một đoạn thơ về cảnh chiều tà bên sông quê, sử dụng ngôn ngữ cô đọng và giàu hình ảnh.", "input": ""}
+{"id": "t04", "type": "B", "instruction": "Viết một đoạn thơ mang cảm xúc hoài niệm về đêm trăng mùa thu.", "input": ""}
+{"id": "t05", "type": "C", "instruction": "Viết tiếp đoạn thơ về cảnh đêm trăng nơi quê nhà.", "input": "Trăng treo lặng lẽ bên thềm vắng"}
+{"id": "t06", "type": "C", "instruction": "Viết tiếp đoạn thơ theo chủ đề quê hương.", "input": "Chiều buông khói tỏa bên triền núi"}

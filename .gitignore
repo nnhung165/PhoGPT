@@ -1,0 +1,40 @@
+# Python & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.ipynb_checkpoints/
+
+# Large local data & outputs (store on Google Drive instead of GitHub)
+output/
+data/raw/*
+!data/raw/.gitkeep
+data/cleaned/*
+!data/cleaned/.gitkeep
+data/instruction/*
+!data/instruction/.gitkeep
+data/splits/*
+!data/splits/.gitkeep
+
+# Model weights & training checkpoints
+checkpoints/*
+!checkpoints/.gitkeep
+PhoGPT-4B-Chat/
+PhoGPT-4B/
+*.bin
+*.safetensors
+*.gguf
+*.pt
+*.pth
+*.parquet
+*.arrow
+
+# Logs & OS files
+logs/
+wandb/
+runs/
+*.log
+.DS_Store
+Thumbs.db
