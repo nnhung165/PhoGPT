@@ -12,7 +12,7 @@ from huggingface_hub import snapshot_download
 from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
 from transformers.dynamic_module_utils import HF_MODULES_CACHE
 
-PROMPT_TEMPLATE = "### Câu hỏi: {instruction}\n### Trả lời:"
+PROMPT_TEMPLATE = "### Câu hỏi: {instruction}\n\n### Trả lời:"
 
 
 def patch_phogpt_compat(local_dir: str):
