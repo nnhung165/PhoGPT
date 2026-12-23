@@ -262,9 +262,10 @@ def main():
     target_modules = valid_targets if valid_targets else detected_modules
     print("Sử dụng LoRA target_modules:", target_modules)
 
-    model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=True)
-    # Một số bản MPT cần bật enable_input_require_grads tường minh khi gradient checkpointing
-    if hasattr(model, "enable_input_require_grads"):
+    supports_gc = bool(getattr(model, "supports_gradient_checkpointing", False))
+    print(f"Gradient checkpointing: {'bật' if supports_gc else 'tắt (MPTForCausalLM không hỗ trợ)'}")
+    model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=supports_gc)
+    if supports_gc and hasattr(model, "enable_input_require_grads"):
         model.enable_input_require_grads()
 
     peft_config = LoraConfig(
@@ -313,7 +314,7 @@ def main():
         load_best_model_at_end=True,
         metric_for_best_model="eval_loss",
         greater_is_better=False,
-        gradient_checkpointing=True,
+        gradient_checkpointing=supports_gc,
         report_to="tensorboard",
         logging_dir=os.path.join(args.output_dir, "tb_logs"),
         seed=train_cfg.get("seed", 42),
