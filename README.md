@@ -1,19 +1,126 @@
-- [Introduction](#introduction)
-- [Model download](#download)
-- [Run the model](#inference)
-- [Fine-tuning the model](#finetuning)
-- [Limitations](#limitations)
+# PhoGPT-Poetry — Khối 1: Sinh văn bản thơ tiếng Việt theo chủ đề
 
-# PhoGPT: Generative Pre-training for Vietnamese <a name="introduction"></a>
+Dự án fine-tune [**`vinai/PhoGPT-4B-Chat`**](https://huggingface.co/vinai/PhoGPT-4B-Chat) bằng **Supervised Fine-tuning (SFT) + QLoRA 4-bit** để sinh văn bản mang phong cách thơ tiếng Việt theo chủ đề, chỉ dẫn hoặc ngữ cảnh nối tiếp.
 
+> Tài liệu thiết kế và lộ trình chi tiết xem tại [`plan.md`](./plan.md).
 
-We open-source a state-of-the-art 4B-parameter generative model series for Vietnamese, which includes the base pre-trained monolingual model PhoGPT-4B and its chat variant, PhoGPT-4B-Chat. The base model, PhoGPT-4B, with exactly 3.7B parameters, is pre-trained from scratch on a Vietnamese corpus of 102B tokens, with an 8192 context length, employing a vocabulary of 20K token types. The chat variant, PhoGPT-4B-Chat, is the modeling output obtained by fine-tuning PhoGPT-4B on a dataset of 70K instructional prompts and their responses, along with an additional 290K conversations. We demonstrate its superior performance compared to previous open-source models. 
+## 1. Phạm vi của Khối 1
 
-<img width="500" alt="Vietnamese truthful QA results" src="https://github.com/VinAIResearch/PhoGPT/assets/2412555/29e49e07-2673-47ee-bcc6-e4222eeb0bf6">
+Dự án tách bạch **ngữ nghĩa / chất thơ (Khối 1)** với **luật thơ (Khối 0 & Khối 2 — Rule Embedding / Constrained Decoding)**:
 
-More details about the general architecture and experimental results of PhoGPT can be found in our [technical report](https://arxiv.org/abs/2311.02945). All output responses of PhoGPT and baselines are available [HERE](https://docs.google.com/spreadsheets/d/1H9PvaItWIVnZw6gBHq83mWDp_P4DzMcYYbVDVv85yE8/edit?usp=sharing) for readers' self-evaluation. **Please CITE** our technical report when PhoGPT is used to help produce published results or is incorporated into other software:
+- **Khối 1 đảm nhiệm:** bám sát chủ đề, hiểu prompt, ngôn ngữ giàu hình ảnh, diễn đạt cô đọng có chất thơ, duy trì liên kết ngữ nghĩa khi sinh tiếp.
+- **Khối ngoài đảm nhiệm:** số tiếng/câu (8×7), bằng trắc, gieo vần, niêm, đối, ràng buộc từ loại.
 
+## 2. Cấu trúc thư mục
+
+```text
+PhoGPT/
+├── configs/
+│   └── qlora_config.yaml               # Cấu hình QLoRA 4-bit & hyperparameters SFT
+├── data/                               # Dữ liệu lớn lưu trên Google Drive (được ignore khỏi Git)
+│   ├── raw/
+│   ├── cleaned/
+│   ├── instruction/
+│   └── splits/
+├── scripts/
+│   ├── download_data.py                # P1: Tải & khảo sát Libosa2707/vietnamese-poem
+│   ├── clean_data.py                   # P2.1: Chuẩn hóa NFC, bỏ HTML/metadata, lọc cấu trúc thơ
+│   ├── deduplicate.py                  # P2.2: Lọc trùng 2 tầng (Exact SHA-256 + MinHash LSH)
+│   ├── manual_review.py                # Hỗ trợ lọc tay bằng Google Sheets (export / apply)
+│   ├── split_dataset.py                # Chia Train/Val/Test (90/5/5) theo poem_id chống leakage
+│   └── generate_instruction.py         # P3: Reverse Instruction Generation (A 30% / B 40% / C 30%)
+├── training/
+│   ├── train_sft.py                    # P5-P7: Fine-tune QLoRA 4-bit + Completion-only Loss
+│   └── train_dapt.py                   # Mở rộng (M4): Continued Pretraining trên PhoGPT-4B Base
+├── evaluation/
+│   ├── evaluate.py                     # P4 & P8: Loss/Perplexity, Distinct-1/2, Repetition, Compare
+│   └── test_prompts.jsonl              # Bộ prompt cố định kiểm thử 3 dạng A/B/C
+├── inference/
+│   └── generate.py                     # Sinh thơ với PhoGPT-4B-Chat (+ tùy chọn LoRA adapter)
+├── notebooks/
+│   ├── 01_preprocess_poetry.ipynb      # Colab (CPU): P1–P2 + lọc tay Google Sheets + chia split
+│   ├── 02_build_instructions.ipynb     # Colab (L4/A100/T4): P3 Reverse Instruction Generation
+│   └── 03_train_and_eval_phogpt.ipynb  # Colab (L4/A100/T4): P4 Baseline, P5–P7 QLoRA, P8 Compare
+├── plan.md                             # Kế hoạch kiến trúc & lộ trình triển khai P1–P9
+├── requirements.txt                    # Thư viện cho preprocessing, training & inference
+├── fine-tuning-phogpt.yaml             # Cấu hình full fine-tuning gốc của VinAI (llm-foundry)
+└── sample_instruction_following_dataset/
 ```
+
+## 3. Luồng làm việc khuyến nghị (Ubuntu + GitHub + Google Colab + Google Drive)
+
+- **Code & cấu hình:** chỉnh sửa trên máy local và đẩy lên GitHub. Dữ liệu lớn (`data/*`, `checkpoints/*`, `output/`) được loại trừ qua [`.gitignore`](./.gitignore).
+- **Dữ liệu & checkpoint:** lưu bền vững trên Google Drive tại `/content/drive/MyDrive/PhoGPT-Poetry/`.
+- **Trên Google Colab:** mở trực tiếp các notebook trong `notebooks/` qua **File → Open notebook → GitHub**. Mỗi lần cập nhật code mới, chạy `!git -C /content/PhoGPT pull` trên Colab là đồng bộ ngay.
+
+## 4. Hướng dẫn triển khai theo giai đoạn
+
+### P1–P2: Tiền xử lý dữ liệu (`notebooks/01_preprocess_poetry.ipynb` — Runtime CPU)
+
+1. Mở [`notebooks/01_preprocess_poetry.ipynb`](./notebooks/01_preprocess_poetry.ipynb) trên Colab với runtime **CPU** (không tốn GPU).
+2. Chạy lần lượt:
+   - `scripts/download_data.py`: tải [`Libosa2707/vietnamese-poem`](https://huggingface.co/datasets/Libosa2707/vietnamese-poem) về Drive.
+   - `scripts/clean_data.py`: chuẩn hóa Unicode NFC, loại HTML/URL/metadata, lọc văn bản không phải thơ và thơ chất lượng thấp.
+   - `scripts/deduplicate.py`: lọc trùng 2 tầng (Exact SHA-256 → Near-Dedup MinHash LSH `threshold=0.85`).
+3. *(Tùy chọn lọc tay)* Chạy `scripts/manual_review.py export` để xuất file CSV (UTF-8-SIG, ưu tiên thơ gọn và thơ 7 chữ) → duyệt trên **Google Sheets** (cột `keep`: `1` giữ / `0` bỏ) → nạp lại bằng `scripts/manual_review.py apply`.
+4. Chạy `scripts/split_dataset.py` để chia **90% Train / 5% Validation / 5% Test** theo `poem_id` **trước khi tạo Instruction** nhằm tránh Data Leakage.
+
+### P3: Xây dựng Instruction Dataset (`notebooks/02_build_instructions.ipynb` — Runtime GPU)
+
+1. Mở [`notebooks/02_build_instructions.ipynb`](./notebooks/02_build_instructions.ipynb) trên Colab với **L4 / A100** (hoặc **T4**).
+2. Chạy `scripts/generate_instruction.py annotate` sử dụng Teacher LLM (`Qwen/Qwen2.5-7B-Instruct` hoặc `Qwen/Qwen2.5-14B-Instruct`, batched inference, tự lưu checkpoint lên Drive sau mỗi batch) để sinh ngược `topic`, `instruction_b`, `instruction_c` và chấm `quality_score` (1–5).
+3. Chạy `scripts/generate_instruction.py build` độc lập trên `train`, `val`, `test` để:
+   - Lọc theo `quality_score`, chặn tuyệt đối từ khóa luật thơ trong instruction.
+   - Giữ nguyên chữ thường cho thơ đầu ra (đồng bộ Khối 0/2).
+   - Tạo đúng tỷ lệ **30% Dạng A (Chủ đề → Thơ) / 40% Dạng B (Chỉ dẫn → Thơ) / 30% Dạng C (Chủ đề + Ngữ cảnh → Sinh tiếp)** theo format của PhoGPT-4B-Chat:
+
+```text
+### Câu hỏi: Viết tiếp đoạn thơ về cảnh đêm trăng nơi quê nhà.
+
+Ngữ cảnh:
+trăng treo lặng lẽ bên thềm vắng
+
+### Trả lời: gió thoảng hương cau khắp lối về
+```
+
+### P4–P8: Đánh giá Baseline (M0), Fine-tune QLoRA & So sánh (`notebooks/03_train_and_eval_phogpt.ipynb` — Runtime GPU)
+
+> **Điều kiện trước khi chạy:** Đồng ý điều khoản truy cập gated repo tại [vinai/PhoGPT-4B-Chat](https://huggingface.co/vinai/PhoGPT-4B-Chat) và tạo Hugging Face Access Token quyền **Read**.
+
+1. Mở [`notebooks/03_train_and_eval_phogpt.ipynb`](./notebooks/03_train_and_eval_phogpt.ipynb) với **L4 GPU** hoặc **A100 GPU**.
+2. Chạy **Cell 1** để cài đặt môi trường tương thích (`transformers==4.48.3`, `peft`, `bitsandbytes`, `einops`) → **bấm `Runtime → Restart session`**.
+3. **P4 (Baseline M0):** Chạy `evaluation/evaluate.py run --tag M0_baseline` trên `test.jsonl` và `evaluation/test_prompts.jsonl`.
+4. **P5–P7 (Fine-tune QLoRA):**
+   - Kiểm tra kiến trúc thực tế bằng `training/train_sft.py --inspect-only` (xác nhận 4 lớp Linear: `['Wqkv', 'down_proj', 'out_proj', 'up_proj']`).
+   - Huấn luyện với `training/train_sft.py` (4-bit NF4, **Completion-only CLM Loss** gán `labels=-100` cho phần prompt và padding, hỗ trợ `--resume` từ checkpoint trên Drive).
+   - Đổi `RUN_NAME` theo từng mốc thực nghiệm: `M1_qlora` (1K–3K mẫu) → `M2_qlora` (5K–10K mẫu) → `M3_qlora` (20K–50K mẫu).
+5. **P8 (Đánh giá & So sánh):** Chạy `evaluation/evaluate.py run` cho bản fine-tune và `evaluation/evaluate.py compare` để xuất báo cáo Markdown so sánh trực tiếp **Test Loss, Perplexity, Distinct-1/2, Repetition Rate, Memorization Rate** và mẫu thơ đối chiếu cạnh nhau.
+
+### Sinh thơ nhanh bằng CLI (`inference/generate.py`)
+
+```bash
+python inference/generate.py \
+    --local-dir ./PhoGPT-4B-Chat \
+    --lora-dir checkpoints/M1_qlora/final_adapter \
+    --instruction "Hãy viết một đoạn thơ về nỗi nhớ quê hương lúc chiều tà, ngôn ngữ cô đọng và giàu hình ảnh." \
+    --max-new-tokens 180 \
+    --temperature 0.7
+```
+
+## 5. Lưu ý kỹ thuật khi chạy PhoGPT trên Google Colab (Python 3.13)
+
+Các bản vá tương thích sau đã được tích hợp sẵn trong `training/train_sft.py`, `evaluation/evaluate.py` và `inference/generate.py`:
+
+- **Phiên bản `transformers`:** Ghim **`transformers==4.48.3`** (có sẵn wheel `tokenizers` cho Python 3.13, tránh lỗi build Rust và tránh lỗi `is_flax_available` của `transformers` v5).
+- **Dynamic module `flash_attn_triton.py`:** Tải toàn bộ repo bằng `snapshot_download` về local, đảm bảo có `flash_attn_triton.py` trong thư mục cache của `transformers`, và đặt `config.attn_config["attn_impl"] = "torch"`.
+- **RoPE imports trong `modeling_mpt.py`:** Tự động vá 2 tên lớp `LlamaDynamicNTKScalingRotaryEmbedding` và `LlamaLinearScalingRotaryEmbedding` (PhoGPT dùng **ALiBi**, không sử dụng 2 lớp này).
+- **Gradient Checkpointing:** `MPTForCausalLM` không hỗ trợ `gradient_checkpointing` (`supports_gradient_checkpointing=False`); `train_sft.py` tự động phát hiện và tắt cờ này (dư VRAM trên L4 24GB / A100 40GB với QLoRA 4-bit).
+
+## 6. Ghi nhận & Trích dẫn mô hình gốc (VinAI PhoGPT)
+
+Dự án này được xây dựng dựa trên mô hình mã nguồn mở **PhoGPT** của **VinAI Research** ([`VinAIResearch/PhoGPT`](https://github.com/VinAIResearch/PhoGPT)). Khi công bố kết quả hoặc tích hợp vào phần mềm, vui lòng trích dẫn báo cáo kỹ thuật gốc:
+
+```bibtex
 @article{PhoGPT,
 title     = {{PhoGPT: Generative Pre-training for Vietnamese}},
 author    = {Dat Quoc Nguyen and Linh The Nguyen and Chi Tran and Dung Ngoc Nguyen and Dinh Phung and Hung Bui},
@@ -23,129 +130,4 @@ year      = {2023}
 }
 ```
 
-
-## Model download <a name="download"></a>
-
-Model | Type | Model Size | Context length | Vocab size | Training data size | Note
----|--|---|---|---|---|---
-[`vinai/PhoGPT-4B`](https://huggingface.co/vinai/PhoGPT-4B) | Base | 3.7B | 8192 | 20K | 2 training epochs on 482GB of texts | Loading "PhoGPT-4B" or "PhoGPT-4B-Chat" in float16 takes 7GB of GPU memory
-[`vinai/PhoGPT-4B-Chat`](https://huggingface.co/vinai/PhoGPT-4B-Chat) |Instruction following & Chat|3.7B| 8192| 20K |70K instructional prompt and response pairs & 290K conversations| `PROMPT_TEMPLATE = "### Câu hỏi: {instruction}\n### Trả lời:"`  
-
-## Run the model <a name="inference"></a>
-
-### With vLLM, Text Generation Inference & llama.cpp
-
-PhoGPT can run with inference engines, such as [vLLM](https://github.com/vllm-project/vllm), [Text Generation Inference](https://github.com/huggingface/text-generation-inference) and [llama.cpp](https://github.com/ggerganov/llama.cpp).
-
-#### With llama.cpp
-
-- Compile [llama.cpp](https://github.com/ggerganov/llama.cpp) 
-- Install Python dependencies from llama.cpp
-```
-cd llama.cpp
-python3 -m pip install -r requirements.txt
-```
-- Convert the model to gguf FP16 format: `python3 convert-hf-to-gguf.py <path_to_PhoGPT-4B-Chat_model> --outfile ./PhoGPT-4B-Chat.gguf`
-- (Optional) Quantize the model to 4/8-bits:
-    - `./quantize ./PhoGPT-4B-Chat.gguf ./PhoGPT-4B-Chat-Q4_K_M.gguf Q4_K_M`
-    - `./quantize ./PhoGPT-4B-Chat.gguf ./PhoGPT-4B-Chat-Q8_0.gguf Q8_0`
-- Start inference on a gguf model: `./main -m ./PhoGPT-4B-Chat-Q4_K_M.gguf -n 1024 -p "### Câu hỏi: Viết bài văn nghị luận xã hội về an toàn giao thông\n### Trả lời:"`
-
-Converted gguf files are available at: **[vinai/PhoGPT-4B-Chat-gguf](https://huggingface.co/vinai/PhoGPT-4B-Chat-gguf)**. Note that [phogpt_4b_chat_preset.json](https://huggingface.co/vinai/PhoGPT-4B-Chat-gguf/blob/main/phogpt_4b_chat_preset.json) might be needed for LM Studio to work properly with our gguf files. 
-
-<!--- Update the gguf filetype to current version if older version is now unsupported: `./quantize /path/to/PhoGPT-4B-Chat.gguf /path/to/PhoGPT-4B-Chat-v2.gguf COPY`-->
-
-
-### With pure `transformers`
-
-#### Instruction following
-
-```python
-# coding: utf8
-import torch
-from transformers import AutoConfig, AutoModelForCausalLM, AutoTokenizer
-
-model_path = "vinai/PhoGPT-4B-Chat"  
-
-config = AutoConfig.from_pretrained(model_path, trust_remote_code=True)  
-config.init_device = "cuda"
-# config.attn_config['attn_impl'] = 'flash' # If installed: this will use either Flash Attention V1 or V2 depending on what is installed
-
-model = AutoModelForCausalLM.from_pretrained(model_path, config=config, torch_dtype=torch.bfloat16, trust_remote_code=True)
-# If your GPU does not support bfloat16:
-# model = AutoModelForCausalLM.from_pretrained(model_path, config=config, torch_dtype=torch.float16, trust_remote_code=True)
-model.eval()  
-
-tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)  
-
-PROMPT_TEMPLATE = "### Câu hỏi: {instruction}\n### Trả lời:"  
-
-# Some instruction examples
-# instruction = "Viết bài văn nghị luận xã hội về {topic}"
-# instruction = "Viết bản mô tả công việc cho vị trí {job_title}"
-# instruction = "Sửa lỗi chính tả:\n{sentence_or_paragraph}"
-# instruction = "Dựa vào văn bản sau đây:\n{text}\nHãy trả lời câu hỏi: {question}"
-# instruction = "Tóm tắt văn bản:\n{text}"
-
-instruction = "Viết bài văn nghị luận xã hội về an toàn giao thông"
-# instruction = "Sửa lỗi chính tả:\nTriệt phá băng nhóm kướp ô tô, sử dụng \"vũ khí nóng\""
-
-input_prompt = PROMPT_TEMPLATE.format_map({"instruction": instruction})  
-
-input_ids = tokenizer(input_prompt, return_tensors="pt")  
-
-outputs = model.generate(  
-    inputs=input_ids["input_ids"].to("cuda"),  
-    attention_mask=input_ids["attention_mask"].to("cuda"),  
-    do_sample=True,  
-    temperature=1.0,  
-    top_k=50,  
-    top_p=0.9,  
-    max_new_tokens=1024,  
-    eos_token_id=tokenizer.eos_token_id,  
-    pad_token_id=tokenizer.pad_token_id  
-)  
-
-response = tokenizer.batch_decode(outputs, skip_special_tokens=True)[0]  
-response = response.split("### Trả lời:")[1]
-```
-
-#### Chat
-
-```python
-messages = [
-    {"role": "user", "content": "Kể tên một môn thể thao mạo hiểm"},
-    {"role": "assistant", "content": "Nhảy Bungee."},
-    {"role": "user", "content": "Bạn đã bao giờ đi nhảy bungee chưa"}
-]
-
-# Using apply_chat_template
-tokenizer = AutoTokenizer.from_pretrained("vinai/PhoGPT-4B-Chat", trust_remote_code=True)
-input_prompt = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
-```
-
-#### quantization with `bitsandbytes`
-
-```python
-import torch
-from transformers import BitsAndBytesConfig, AutoConfig, AutoModelForCausalLM, AutoTokenizer
-
-config = AutoConfig.from_pretrained("vinai/PhoGPT-4B-Chat", trust_remote_code=True)  
-config.init_device = "cuda"
-
-# 8-bit quantization
-model_8bit = AutoModelForCausalLM.from_pretrained("vinai/PhoGPT-4B-Chat", config=config, load_in_8bit=True)
-```
-
-## Fine-tuning the model <a name="finetuning"></a>
-
-See [llm-foundry docs](https://github.com/mosaicml/llm-foundry/blob/main/scripts/train/README.md#llmfinetuning) for details. To fully fine-tune PhoGPT, users can find an example of model finetuning YAML configuration at [`fine-tuning-phogpt.yaml`](https://github.com/VinAIResearch/PhoGPT/blob/main/fine-tuning-phogpt.yaml). Users can also find the `sample_instruction_following_dataset` folder as an example of an instruction-following dataset.
-
-- To install `llm-foundry`, see Section "Installation" in [https://github.com/mosaicml/llm-foundry](https://github.com/mosaicml/llm-foundry).
-- Run: `cd llm-foundry/scripts/train/` and then `composer --world_size <number_of_GPUs> train.py <path_to_yaml_configuration_file>` (e.g. `composer --world_size 1 train.py fine-tuning-phogpt.yaml`). 
-
-Other fine-tuning options may include the use of [transformers](https://github.com/huggingface/transformers)'s Trainer (e.g. see [stanford_alpaca](https://github.com/tatsu-lab/stanford_alpaca) as an example), [lit-gpt](https://github.com/Lightning-AI/litgpt) or [LLaMA-Factory](https://github.com/hiyouga/LLaMA-Factory).
-
-## Limitations <a name="limitations"></a>
-
-PhoGPT has certain limitations. For example, it is not good at tasks involving reasoning, coding or mathematics. PhoGPT may generate harmful, hate speech, biased responses, or answer unsafe questions. Users should be cautious when interacting with PhoGPT that can produce factually incorrect output.
+**Giới hạn lưu ý:** PhoGPT có thể sinh nội dung sai lệch sự thật hoặc chưa tối ưu ở các tác vụ suy luận phức tạp. Xem thêm điều khoản giấy phép tại [`LICENSE`](./LICENSE).

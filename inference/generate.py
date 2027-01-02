@@ -38,11 +38,19 @@ def load_model(model_repo: str = "vinai/PhoGPT-4B-Chat", local_dir: str = "./Pho
         snapshot_download(repo_id=model_repo, local_dir=local_dir)
     patch_phogpt_compat(local_dir)
 
+    if lora_dir and not os.path.exists(os.path.join(lora_dir, "adapter_config.json")):
+        raise FileNotFoundError(
+            f"Không tìm thấy adapter_config.json trong '{lora_dir}'. "
+            "Hãy kiểm tra lại RUN_NAME và chắc chắn Cell 5 đã chạy xong tới bước lưu final_adapter."
+        )
+
+    use_bf16 = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+    dtype = torch.bfloat16 if use_bf16 else (torch.float16 if torch.cuda.is_available() else torch.float32)
+
     config = AutoConfig.from_pretrained(local_dir, trust_remote_code=True)
     config.init_device = "cuda" if torch.cuda.is_available() else "cpu"
     config.attn_config["attn_impl"] = "torch"
 
-    dtype = torch.float16 if torch.cuda.is_available() else torch.float32
     model = AutoModelForCausalLM.from_pretrained(
         local_dir,
         config=config,
@@ -54,9 +62,12 @@ def load_model(model_repo: str = "vinai/PhoGPT-4B-Chat", local_dir: str = "./Pho
         from peft import PeftModel
 
         model = PeftModel.from_pretrained(model, lora_dir)
+        model = model.to(dtype=dtype)
 
     model.eval()
     tokenizer = AutoTokenizer.from_pretrained(local_dir, trust_remote_code=True)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
     return model, tokenizer
 
 
@@ -94,7 +105,12 @@ def generate_poem(
             outputs = model.generate(**gen_kwargs, use_cache=False)
 
     decoded = tokenizer.batch_decode(outputs, skip_special_tokens=True)[0]
-    return decoded.split("### Trả lời:", 1)[-1].strip()
+    if "### Trả lời:" in decoded:
+        result = decoded.split("### Trả lời:", 1)[-1].strip()
+    else:
+        gen_only = outputs[0][inputs["input_ids"].shape[1] :]
+        result = tokenizer.decode(gen_only, skip_special_tokens=True).strip()
+    return result
 
 
 def main():

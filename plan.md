@@ -40,11 +40,10 @@ Phương pháp huấn luyện: **Supervised Fine-tuning (SFT) kết hợp QLoRA*
 
 | Dataset | Quy mô tham khảo | Mục đích |
 |---|---:|---|
-| [bigscience-data/roots_vi_vietnamese_poetry](https://huggingface.co/datasets/bigscience-data/roots_vi_vietnamese_poetry) | 171.188 bài | Corpus thơ chính |
-| [truongpdd/vietnamese_poetry](https://huggingface.co/datasets/truongpdd/vietnamese_poetry) | Khoảng 171.000 mẫu | Corpus thơ có phân loại thể thơ |
-| Thi Viện | Chưa xác định | Bổ sung thơ cổ, thơ Đường luật |
-| Wikisource tiếng Việt | Chưa xác định | Bổ sung thơ cổ điển |
-| Anshler/poem_generator | Chưa xác định | Nguồn tham khảo bổ sung |
+| [Libosa2707/vietnamese-poem](https://huggingface.co/datasets/Libosa2707/vietnamese-poem) *(đã triển khai chính)* | ~171K bài gốc → **155.611 bài sạch sau lọc & dedup** | Corpus thơ chính (có sẵn nhãn `genre`: `luc bat` 79.107, `7 chu` 37.765 gồm 16.238 bài 8×7 và 4.744 bài 4×7, `8 chu` 31.350, `5 chu` 6.409, `4 chu` 980) |
+| [bigscience-data/roots_vi_vietnamese_poetry](https://huggingface.co/datasets/bigscience-data/roots_vi_vietnamese_poetry) | 171.188 bài | Nguồn mở rộng bổ sung (cần lọc trùng với `Libosa2707/vietnamese-poem`) |
+| [truongpdd/vietnamese_poetry](https://huggingface.co/datasets/truongpdd/vietnamese_poetry) | Khoảng 171.000 mẫu | Corpus thơ có phân loại thể thơ (cần kiểm tra trùng lặp) |
+| Thi Viện / Wikisource tiếng Việt | Chưa xác định | Bổ sung thơ cổ, thơ Đường luật |
 
 Hai dataset đầu tiên có khả năng trùng lặp đáng kể, cần kiểm tra trước khi kết hợp.
 
@@ -89,7 +88,12 @@ Chia Train / Validation / Test
 Tạo dữ liệu Instruction – Response
 ```
 
-Cần giữ nguyên dấu tiếng Việt, dấu câu và cấu trúc xuống dòng có ý nghĩa của bài thơ.
+Cần giữ nguyên dấu tiếng Việt, dấu câu (nếu có) và cấu trúc xuống dòng có ý nghĩa của bài thơ.
+
+**Ghi nhận thực tế từ `Libosa2707/vietnamese-poem`:**
+- Toàn bộ bài thơ trong corpus gốc ở dạng **chữ thường (lowercase)** và **không có dấu câu** → quyết định **giữ nguyên chữ thường** cho phần `output` để đồng bộ trực tiếp với Khối 0 / Khối 2 (Constrained Decoding đếm tiếng & kiểm luật).
+- Hỗ trợ thêm bước **lọc tay thủ công qua Google Sheets** (`scripts/manual_review.py export/apply`) ngay sau bước lọc trùng và **trước** khi chia Train/Val/Test, ưu tiên bài gọn (`<= 16` dòng) và tỷ lệ cao thơ 7 chữ.
+- Ở bước P3 (`scripts/generate_instruction.py`), Teacher LLM (`Qwen/Qwen2.5-7B-Instruct` hoặc `Qwen/Qwen2.5-14B-Instruct` chạy batched trên GPU Colab) đồng thời sinh ngược `topic`, `instruction_b`, `instruction_c` và chấm điểm chất thơ `quality_score` (1–5), có bộ lọc regex chặn tuyệt đối từ khóa luật thơ trong instruction.
 
 ## 4. Xây dựng Instruction Dataset
 
@@ -271,7 +275,11 @@ Trong đó \(W\) là trọng số mô hình gốc được đóng băng, \(A,B\)
 
 Đây là các thông số khởi điểm, cần điều chỉnh dựa trên validation loss và kết quả sinh thơ.
 
-`target_modules` của LoRA cần được xác định bằng cách kiểm tra kiến trúc thực tế của PhoGPT, không sao chép trực tiếp cấu hình của LLaMA.
+`target_modules` của LoRA đã được kiểm chứng trực tiếp trên kiến trúc thực tế `MPTForCausalLM` của `vinai/PhoGPT-4B-Chat`: **`['Wqkv', 'out_proj', 'up_proj', 'down_proj']`** (tự động xác nhận bởi `training/train_sft.py --inspect-only`).
+
+**Lưu ý kỹ thuật đã xác minh khi chạy QLoRA trên Google Colab:**
+- `MPTForCausalLM` không hỗ trợ `gradient_checkpointing` (`supports_gradient_checkpointing=False`); `training/train_sft.py` tự động tắt cờ này và chọn `bf16` trên L4/A100 (`fp16` trên T4).
+- Sử dụng `attn_impl: torch`, `transformers==4.48.3` (tương thích Python 3.13 trên Colab) và `Trainer` chuẩn kèm **Completion-only tokenization/masking tường minh** (không phụ thuộc `DataCollatorForCompletionOnlyLM` của `trl`).
 
 ### 7.2. Thư viện sử dụng
 
@@ -355,7 +363,7 @@ So sánh các phiên bản trên cùng một tập test để xác định hiệ
 ## 10. Cấu trúc thư mục triển khai
 
 ```text
-PhoGPT-Poetry/
+PhoGPT/
 ├── data/
 │   ├── raw/
 │   ├── cleaned/
@@ -365,12 +373,18 @@ PhoGPT-Poetry/
 │       ├── validation.jsonl
 │       └── test.jsonl
 │
+├── notebooks/
+│   ├── 01_preprocess_poetry.ipynb
+│   ├── 02_build_instructions.ipynb
+│   └── 03_train_and_eval_phogpt.ipynb
+│
 ├── scripts/
 │   ├── download_data.py
 │   ├── clean_data.py
 │   ├── deduplicate.py
-│   ├── generate_instruction.py
-│   └── split_dataset.py
+│   ├── manual_review.py
+│   ├── split_dataset.py
+│   └── generate_instruction.py
 │
 ├── training/
 │   ├── train_sft.py
@@ -387,23 +401,25 @@ PhoGPT-Poetry/
 │   └── generate.py
 │
 ├── checkpoints/
+├── .gitignore
 ├── requirements.txt
+├── plan.md
 └── README.md
 ```
 
 ## 11. Kế hoạch triển khai theo giai đoạn
 
-| Giai đoạn | Công việc | Kết quả đầu ra |
-|---|---|---|
-| P1 | Thu thập corpus thơ | Raw Dataset |
-| P2 | Làm sạch, chuẩn hóa, lọc trùng | Clean Dataset |
-| P3 | Phân loại chủ đề, tạo instruction | Instruction Dataset |
-| P4 | Đánh giá PhoGPT nguyên bản | Baseline |
-| P5 | Fine-tune thử nghiệm 1.000–3.000 mẫu | Prototype |
-| P6 | Fine-tune 5.000–10.000 mẫu | Model V1 |
-| P7 | Fine-tune 20.000–50.000 mẫu | Model V2 |
-| P8 | Đánh giá, so sánh mô hình | Evaluation Report |
-| P9 | Tích hợp khối luật thơ | Integrated System |
+| Giai đoạn | Công việc | Kết quả đầu ra | Trạng thái |
+|---|---|---|---|
+| P1 | Thu thập corpus thơ (`Libosa2707/vietnamese-poem`) | Raw Dataset | Hoàn thành |
+| P2 | Làm sạch, chuẩn hóa, lọc trùng (+ lọc tay Google Sheets) | Clean Dataset (155.611 bài) & Splits | Hoàn thành |
+| P3 | Phân loại chủ đề, Reverse Instruction Generation (Qwen2.5) | Instruction Dataset (A/B/C) | Hoàn thành |
+| P4 | Đánh giá PhoGPT nguyên bản (M0) | Baseline (`M0_baseline`) | Đã có code & notebook |
+| P5 | Fine-tune thử nghiệm 1.000–3.000 mẫu (M1) | Prototype (`M1_qlora`) | Đang thực hiện |
+| P6 | Fine-tune 5.000–10.000 mẫu (M2) | Model V1 (`M2_qlora`) | Chờ kết quả P5 |
+| P7 | Fine-tune 20.000–50.000 mẫu (M3) | Model V2 (`M3_qlora`) | Chờ kết quả P6 |
+| P8 | Đánh giá, so sánh mô hình (M0 vs M1–M3) | Evaluation Report (`.md`) | Đã có script `evaluate.py compare` |
+| P9 | Tích hợp khối luật thơ (Rule Embedding + Constrained Decoding) | Integrated System | Chưa triển khai |
 
 ## 12. Tích hợp vào kiến trúc hệ thống sinh thơ
 
@@ -464,6 +480,4 @@ Khi tích hợp, PhoGPT có thể giữ nguyên trọng số đã fine-tune. Nh�
 | **Nhiệm vụ của các khối ngoài** | Số tiếng, vần, thanh, niêm, đối, từ loại |
 | **Phương pháp tích hợp** | Parallel Logit Fusion + Constrained Decoding |
 
-**Ưu tiên công việc hiện tại là P1–P3: xây dựng Instruction Dataset chất lượng cao.** Đây là nền tảng để fine-tune PhoGPT đúng với nhiệm vụ mà khối 1 đảm nhận.
-
-Tôi đã khôi phục nội dung chính của plan cũ và bổ sung cấu trúc thư mục, phần tích hợp Rule Embedding theo kiến trúc mới trao đổi. Quy mô các corpus và thông số huấn luyện vẫn là các giá trị tham khảo, chưa được xác minh lại hoặc kiểm chứng thực nghiệm.
+**Trọng tâm hiện tại: P4–P8 — chạy đánh giá Baseline (M0), fine-tune QLoRA (M1 → M3) bằng [`notebooks/03_train_and_eval_phogpt.ipynb`](./notebooks/03_train_and_eval_phogpt.ipynb), và đối chiếu kết quả trước khi tích hợp Khối luật thơ (P9).**
